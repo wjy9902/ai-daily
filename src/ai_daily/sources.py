@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import re
 import socket
 import time
@@ -44,6 +45,7 @@ from ai_daily.source_parsing import (
     TelegramPost,
     _article_metadata_from_content,
     _article_text_from_content,
+    _article_text_from_document,
     _entry_body,
     _meta,
     _plain_text,
@@ -282,13 +284,22 @@ class Collector:
     async def _get(self, source: SourceConfig, **kwargs: Any) -> httpx.Response:
         headers = dict(kwargs.pop("headers", {}))
         headers.update(self._validators.get(source.name, {}))
+        retry_timeout = source.retry_on_timeout
         for attempt in range(3):
-            response = await self._request(
-                str(source.url),
-                timeout=source.timeout_seconds,
-                headers=headers,
-                **kwargs,
-            )
+            try:
+                response = await self._request(
+                    str(source.url),
+                    timeout=source.timeout_seconds,
+                    headers=headers,
+                    **kwargs,
+                )
+            except (TimeoutError, httpx.TimeoutException):
+                if not retry_timeout or attempt == 2:
+                    raise
+                retry_timeout = False
+                logging.getLogger(__name__).warning("%s timed out, retrying once", source.name)
+                await asyncio.sleep(1)
+                continue
             if response.status_code == 304:
                 raise SourceNotModified(source.name)
             if response.status_code != 429 and response.status_code < 500:
@@ -691,16 +702,21 @@ class Collector:
         response = await self._same_origin_get(source, url)
         document = html.fromstring(response.content, base_url=url)
         title = _meta(document, "og:title") or _plain_text(document.findtext(".//title") or "")
-        summary = _meta(document, "og:description")
+        summary = _plain_text(_meta(document, "og:description") or listing_text)
         default_timezone = ZoneInfo("Asia/Shanghai") if source.region == SourceRegion.CHINA else UTC
+        published = _published_from_document(document, default_timezone)
+        if source.name == "leiphone":
+            # The first link is often a thumbnail. Keep the article text we already fetched.
+            summary = _article_text_from_document(document) or summary
+            if summary:
+                self._article_text_cache[url] = summary
         return RawItem(
             **_source_fields(source),
             source_item_id=url,
             url=HttpUrl(url),
             title=title,
-            summary=_plain_text(summary or listing_text)[:ARTICLE_TEXT_LIMIT],
-            published_at=_published_from_document(document, default_timezone)
-            or _published_from_text(listing_text, default_timezone),
+            summary=summary[:ARTICLE_TEXT_LIMIT],
+            published_at=published or _published_from_text(listing_text, default_timezone),
             discovered_at=datetime.now(UTC),
         )
 

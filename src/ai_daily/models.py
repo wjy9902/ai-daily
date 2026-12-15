@@ -76,6 +76,7 @@ class SourceConfig(StrictModel):
     enabled: bool = True
     limit: int = Field(default=30, ge=1, le=100)
     timeout_seconds: float = Field(default=20, gt=0, le=60)
+    retry_on_timeout: bool = False
 
     @model_validator(mode="after")
     def require_index_pattern(self) -> SourceConfig:

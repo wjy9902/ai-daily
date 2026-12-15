@@ -124,3 +124,99 @@ async def test_aisi_does_not_use_a_date_from_unrelated_navigation() -> None:
         items, health = await collector.collect([source])
     assert not items
     assert health[0].error_detail == "source returned no verified publication dates"
+
+
+async def test_leiphone_fetches_article_once_and_keeps_time_and_body() -> None:
+    source = next(s for s in load_config().sources if s.name == "leiphone")
+    path = "/category/industrynews/AbCd1234.html"
+    index = f"""
+    <a href="https://other.example{path}">External</a><a href="/category/ai/">Index</a>
+    <a href="https://www.leiphone.com{path}"><img></a><a href="{path}">AI news</a>"""
+    article = """<head><title>AI news</title></head><body>
+    <table><tr><td class="time">2026-12-15 14:07</td></tr></table>
+    <div class="lph-article-comView"><p>First paragraph.</p><p>Second paragraph.</p></div>
+    <div class="realted-article">Unrelated</div></body>"""
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text=index if request.url.path == "/" else article)
+
+    async with Collector(httpx.MockTransport(respond)) as collector:
+        items, health = await collector.collect([source])
+    assert health[0].status == "ok"
+    assert calls == ["https://www.leiphone.com/", f"https://www.leiphone.com{path}"]
+    assert items[0].published_at == datetime(2026, 12, 15, 6, 7, tzinfo=UTC)
+    assert items[0].summary == "First paragraph. Second paragraph."
+
+
+@pytest.mark.parametrize("timeout_type", [TimeoutError, httpx.ReadTimeout])
+async def test_cls_recovers_from_one_timeout_in_one_round(timeout_type, caplog) -> None:
+    source = next(s for s in load_config().sources if s.name == "cls-depth")
+    feed = """<rss version="2.0"><channel><item><title>AI</title>
+    <link>https://www.cls.cn/detail/12345</link>
+    <pubDate>Tue, 15 Dec 2026 04:16:53 GMT</pubDate></item></channel></rss>"""
+    calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append((str(request.url), request.extensions["timeout"]["read"]))
+        if len(calls) == 1:
+            raise timeout_type("private")
+        return httpx.Response(200, text=feed)
+
+    async with Collector(httpx.MockTransport(respond)) as collector:
+        items, health = await collector.collect([source])
+    assert calls == [(str(source.url), 60)] * 2
+    assert len(items) == len(health) == 1
+    assert health[0].status == "ok" and health[0].error is None
+    assert "cls-depth" in caplog.text and "private" not in caplog.text
+
+
+@pytest.mark.parametrize(("name", "expected"), [("cls-depth", 2), ("x-kimi", 1)])
+async def test_timeout_retries_are_bounded_and_opt_in(name: str, expected: int) -> None:
+    source = next(s for s in load_config().sources if s.name == name)
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise TimeoutError("private")
+
+    async with Collector(httpx.MockTransport(respond)) as collector:
+        items, health = await collector.collect([source])
+    assert calls == expected
+    assert not items and len(health) == 1
+    assert health[0].status == "failed"
+    assert health[0].error_detail == f"request timed out after {source.timeout_seconds:g}s"
+
+
+async def test_cls_does_not_retry_permanent_errors() -> None:
+    source = next(s for s in load_config().sources if s.name == "cls-depth")
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(403)
+
+    async with Collector(httpx.MockTransport(respond)) as collector:
+        _, health = await collector.collect([source])
+    assert calls == 1
+    assert health[0].error_detail == "HTTP 403"
+
+
+async def test_cls_timeout_and_server_errors_share_attempt_limit() -> None:
+    source = next(s for s in load_config().sources if s.name == "cls-depth")
+    calls = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise httpx.ReadTimeout("private")
+        return httpx.Response(503, headers={"Retry-After": "0"})
+
+    async with Collector(httpx.MockTransport(respond)) as collector:
+        _, health = await collector.collect([source])
+    assert calls == 3
+    assert health[0].error == "ReadTimeout"

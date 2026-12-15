@@ -75,7 +75,7 @@ DATE_RE = re.compile(
     r"Dec(?:ember)?)\.?\s+\d{1,2},\s+\d{4})(?!\d)",
     re.IGNORECASE,
 )
-NUMERIC_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}:\d{2}))?\b")
+NUMERIC_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?\b")
 PUBLISHED_META_KEYS = {
     "article:published_time",
     "citation_publication_date",
@@ -354,6 +354,7 @@ def _article_text_from_document(document: html.HtmlElement) -> str:
     ):
         element.drop_tree()
     selectors = (
+        '//*[@class="lph-article-comView"]',
         '//*[@itemprop="articleBody"]',
         "//article",
         '//*[@role="main"]',

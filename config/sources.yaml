@@ -353,13 +353,14 @@ sources:
     limit: 30
   - name: leiphone
     display_name: 雷峰网
-    kind: rss
-    url: https://www.leiphone.com/feed
-    timeout_seconds: 60
+    kind: html_index
+    url: https://www.leiphone.com/
+    link_pattern: '^https://www\.leiphone\.com/category/[\w-]+/[\w-]+\.html$'
     tier: B
     channel: news
     region: china
-    limit: 30
+    ai_focused: false
+    limit: 20
   # 高频中文科技媒体：MiniMax 业绩会、国产芯片适配这类只在中文媒体首发的
   # 厂商动态，量子位和雷峰网经常晚于或漏于 IT之家。全站 feed 非 AI 居多，
   # 交给 is_ai_related 词表过滤。
@@ -1034,6 +1035,7 @@ sources:
     kind: rss
     url: https://rsshub.jiayutool.cn/cls/depth/1000
     timeout_seconds: 60
+    retry_on_timeout: true
     tier: B
     channel: news
     region: china
