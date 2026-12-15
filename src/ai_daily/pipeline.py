@@ -409,7 +409,7 @@ class DailyPipeline:
         try:
             with ItemStore(self.layout.item_store) as store:
                 stats = store.merge_many(live, started)
-                store.record_round("publish", started, datetime.now(UTC), health)
+                record = store.record_round("publish", started, datetime.now(UTC), health)
                 stored = store.read_window(
                     cutoff, {source.name: source for source in self.config.sources}
                 )
@@ -420,6 +420,7 @@ class DailyPipeline:
                     "live_updated": stats.updated,
                     "latest_round_at": latest.finished_at.isoformat() if latest else None,
                 }
+                health = store.with_history(health, record.finished_at)
         except ItemStoreError as error:
             store_audit = {"store_error": str(error)}
         items = merge_sightings(live, stored)

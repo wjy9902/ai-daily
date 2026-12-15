@@ -116,6 +116,16 @@ class RawItem(StrictModel):
     metrics: dict[str, int | float | str] = Field(default_factory=dict)
 
 
+class SourceHistory(StrictModel):
+    """Based on observed attempts, including the round being reported."""
+
+    consecutive_failures: int = 0
+    last_success_at: datetime | None = None
+    attempts_7d: int = 0
+    successes_7d: int = 0
+    success_rate_7d: float | None = None
+
+
 class SourceHealth(StrictModel):
     source: str
     tier: SourceTier
@@ -123,6 +133,8 @@ class SourceHealth(StrictModel):
     item_count: int = Field(ge=0)
     latency_ms: int = Field(ge=0)
     error: str | None = None
+    error_detail: str | None = None
+    history: SourceHistory | None = None
     newest_item_at: datetime | None = None
     """When the newest item this source offered was published.
 

@@ -324,6 +324,7 @@ async def _collect_round(args: argparse.Namespace) -> int:
             pruned = store.prune(finished)
             record = store.record_round("collect", started, finished, health)
             total, in_window = store.counts(cutoff)
+            health = store.with_history(health, finished)
     status = {
         "round_id": record.round_id,
         "started_at": started.isoformat(),
@@ -331,6 +332,7 @@ async def _collect_round(args: argparse.Namespace) -> int:
         "ok_sources": record.ok_sources,
         "failed_sources": record.failed_sources,
         "failed": [item.source for item in health if item.status == "failed"],
+        "sources": [item.model_dump(mode="json") for item in health],
         "fetched": len(items),
         "inserted": stats.inserted,
         "updated": stats.updated,
@@ -339,23 +341,16 @@ async def _collect_round(args: argparse.Namespace) -> int:
         "in_window": in_window,
     }
     _write_atomic_status(layout.collect_status_file, status)
-    _emit(
-        {
-            "action": "collected",
-            **{
-                k: status[k]
-                for k in (
-                    "round_id",
-                    "ok_sources",
-                    "failed_sources",
-                    "fetched",
-                    "inserted",
-                    "stored",
-                    "in_window",
-                )
-            },
-        }
+    summary = (
+        "round_id",
+        "ok_sources",
+        "failed_sources",
+        "fetched",
+        "inserted",
+        "stored",
+        "in_window",
     )
+    _emit({"action": "collected", **{k: status[k] for k in summary}})
     return 0 if record.ok_sources else 1
 
 

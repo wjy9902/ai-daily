@@ -85,6 +85,26 @@ uv run python scripts/render_fixture.py \
 - 发布事务共享 `.publish.lock`；日报整轮持 `.daily-run.lock`；采集持 `.collect.lock`。
   `ops/deploy.sh` 三把都拿，采集或出刊进行中不会被部署打断。
 
+### 采集源健康统计
+
+`status/collect.json` 反映最近一次定时采集，`status/status.json` 的 `sources` 反映出刊时的采集。
+两者按源提供 `status`、`item_count`、`newest_item_at`、`latency_ms`、异常类型 `error`
+和可安全展示的 `error_detail`。未知错误只显示类型。单次 `probe-sources` 可复查当前错误，不会写入历史。
+
+- `history.consecutive_failures` 与 `last_success_at` 按保留的 30 天记录统计。全程失败时，次数是下限，最后成功时间为空。
+- `history.successes_7d / attempts_7d` 为最近 168 小时的成功次数与实际尝试次数，`success_rate_7d` 是 0 到 1 的比值。
+- 定时和出刊采集均计入，按完成时间计算，含当前轮。沿用采集口径，`ok`、`partial`、`not_modified` 均算成功。
+  未参与的轮次不计，改地址后沿用同一源 ID 的历史。成功率衡量抓取情况，新鲜度另看 `newest_item_at` 和 36 小时窗口。
+
+从站点根目录查看当前失败的源，按连续失败次数降序排列。
+
+```bash
+jq '.sources | map(select(.status == "failed")) | sort_by(-.history.consecutive_failures)
+    | .[] | {source, error, error_detail, history}' status/collect.json
+```
+
+### 补刊
+
 人工指定替换已发布的刊期可使用以下命令。
 
 ```bash

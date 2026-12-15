@@ -112,4 +112,5 @@ def _status(health: list[SourceHealth]) -> dict[str, object]:
         "status": health[0].status,
         "latency_ms": health[0].latency_ms,
         "error": health[0].error,
+        "error_detail": health[0].error_detail,
     }

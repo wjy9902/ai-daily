@@ -49,14 +49,14 @@ sources:
     limit: 15
   # Anthropic splits announcements across three surfaces. Product news that
   # never touches anthropic.com/news (Claude in Chrome GA, Cowork features)
-  # lands on claude.com/blog; research announcements land on /research and
+  # lands on claude.com/resources/articles; research announcements land on /research and
   # engineering posts on /engineering. Missing these cost the 2026-08-27 issue
   # two stories the benchmark digest led with.
   - name: claude-blog
     display_name: Claude Blog
     kind: html_index
-    url: https://claude.com/blog
-    link_pattern: '^https://claude\.com/blog/[^/]+$'
+    url: https://claude.com/resources/articles
+    link_pattern: '^https://claude\.com/resources/articles/[^/]+$'
     tier: A
     channel: official
     limit: 15
@@ -72,7 +72,8 @@ sources:
     display_name: Anthropic Engineering
     kind: html_index
     url: https://www.anthropic.com/engineering
-    link_pattern: '^https://www\.anthropic\.com/engineering/[^/]+$'
+    # This listing now links to articles under /research/.
+    link_pattern: '^https://www\.anthropic\.com/research/[^/]+$'
     tier: A
     channel: official
     limit: 10
@@ -272,8 +273,10 @@ sources:
     limit: 20
   - name: github-ai-blog
     display_name: GitHub AI & ML
-    kind: rss
-    url: https://github.blog/ai-and-ml/feed/
+    # The relocated RSS endpoint serves the whole blog, including non-AI posts.
+    kind: html_index
+    url: https://blog.github.com/ai-and-ml/
+    link_pattern: '^https://blog\.github\.com/ai-and-ml/(?!page/|(?:generative-ai|github-copilot|llms|machine-learning)/$)(?:[a-z-]+/)?[a-z0-9-]+/$'
     tier: B
     channel: official
     limit: 20
@@ -303,9 +306,9 @@ sources:
   # Vendors whose releases the 2026-08-28 coverage audit found us blind to.
   # Each ships product news on its own surface and nowhere else we read.
   - name: midjourney-updates
-    display_name: Midjourney
+    display_name: Midjourney @ X
     kind: rss
-    url: https://updates.midjourney.com/rss/
+    url: https://rsshub.jiayutool.cn/twitter/user/midjourney
     tier: A
     channel: official
     limit: 15
@@ -352,6 +355,7 @@ sources:
     display_name: 雷峰网
     kind: rss
     url: https://www.leiphone.com/feed
+    timeout_seconds: 60
     tier: B
     channel: news
     region: china
@@ -575,9 +579,9 @@ sources:
     limit: 15
 
   - name: x-xai
-    display_name: xAI @ X
+    display_name: SpaceX Super Intelligence @ X
     kind: rss
-    url: https://rsshub.jiayutool.cn/twitter/user/xai
+    url: https://rsshub.jiayutool.cn/twitter/user/SpaceXSI
     tier: A
     channel: official
     limit: 15
@@ -619,9 +623,9 @@ sources:
     limit: 15
 
   - name: x-cursor
-    display_name: Cursor @ X
+    display_name: Cursor Changelog
     kind: rss
-    url: https://rsshub.jiayutool.cn/twitter/user/cursor_ai
+    url: https://cursor.com/changelog/rss.xml
     tier: A
     channel: official
     limit: 15
@@ -923,9 +927,9 @@ sources:
     ai_focused: false
     limit: 20
   - name: cnbc-tech
-    display_name: CNBC Technology
+    display_name: CNBC Tech @ X
     kind: rss
-    url: https://www.cnbc.com/id/19854910/device/rss/rss.html
+    url: https://rsshub.jiayutool.cn/twitter/user/CNBCtech
     tier: B
     channel: news
     ai_focused: false
@@ -939,9 +943,10 @@ sources:
     ai_focused: false
     limit: 30
   - name: the-register-ai
-    display_name: The Register
+    display_name: The Register @ X
     kind: rss
-    url: "https://api.theregister.com/api/v1/article?orderBy=published&site_id=2&remapper=rss&query=(tag:software+AND+tag:%22ai+and+ml%22)"
+    url: https://rsshub.jiayutool.cn/twitter/user/TheRegister
+    ai_focused: false
     tier: B
     channel: news
     limit: 20
@@ -977,9 +982,9 @@ sources:
     ai_focused: false
     limit: 25
   - name: techspot
-    display_name: TechSpot
+    display_name: TechSpot @ X
     kind: rss
-    url: https://www.techspot.com/backend.xml
+    url: https://rsshub.jiayutool.cn/twitter/user/TechSpot
     tier: C
     channel: news
     ai_focused: false
@@ -1028,6 +1033,7 @@ sources:
     display_name: 财联社
     kind: rss
     url: https://rsshub.jiayutool.cn/cls/depth/1000
+    timeout_seconds: 60
     tier: B
     channel: news
     region: china
@@ -1126,7 +1132,7 @@ sources:
   - name: wechat-baijing
     display_name: 白鲸实验室
     kind: rss
-    url: https://werss.jiayutool.cn/feed/MP_WXS_3988375575.rss
+    url: https://werss.jiayutool.cn/feed/MP_WXS_3988375575.rss?limit=10
     tier: B
     channel: news
     region: china

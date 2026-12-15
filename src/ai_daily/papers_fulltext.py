@@ -8,7 +8,8 @@ from dataclasses import dataclass
 import feedparser
 from lxml import etree, html  # type: ignore[import-untyped]
 
-from .sources import Collector, SourceCollectionError
+from .source_http import SourceCollectionError
+from .sources import Collector
 
 FULL_TEXT_LIMIT = 60_000
 ARXIV_API = "https://export.arxiv.org/api/query"

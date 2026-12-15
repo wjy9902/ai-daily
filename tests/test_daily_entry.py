@@ -228,6 +228,7 @@ async def test_collect_writes_the_store_and_its_status_without_touching_the_site
         2,
     )
     assert status["ok_sources"] == 1
+    assert status["sources"][0]["history"]["success_rate_7d"] == 1.0
     with ItemStore(layout.item_store) as store:
         latest = store.latest_round()
     assert latest is not None and latest.kind == "collect"
@@ -253,6 +254,7 @@ async def test_collect_fails_the_round_when_every_source_failed(
     assert await cli._collect_round(_args(layout)) == 1
     status = json.loads(layout.collect_status_file.read_text(encoding="utf-8"))
     assert status["failed"] == ["openai-news"]
+    assert status["sources"][0]["history"]["consecutive_failures"] == 1
 
 
 def test_status_reports_a_stale_collection(layout: SiteLayout) -> None:

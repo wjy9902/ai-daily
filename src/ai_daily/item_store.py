@@ -22,11 +22,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import TracebackType
 
-from ai_daily.models import RawItem, SourceConfig, SourceHealth
+from ai_daily.models import RawItem, SourceConfig, SourceHealth, SourceHistory
 
 #: Sightings older than this, with nothing newer to their name, are dropped.
 ITEM_RETENTION_DAYS = 7
 ROUND_RETENTION_DAYS = 30
+SUCCESS_STATUSES = {"ok", "partial", "not_modified"}
 BUSY_TIMEOUT_SECONDS = 5
 
 _SCHEMA = """
@@ -261,7 +262,7 @@ class ItemStore:
         finished_at: datetime,
         health: list[SourceHealth],
     ) -> RoundRecord:
-        ok = sum(item.status in {"ok", "partial", "not_modified"} for item in health)
+        ok = sum(item.status in SUCCESS_STATUSES for item in health)
         record = RoundRecord(
             round_id=f"{finished_at.astimezone(UTC).date().isoformat()}-{uuid.uuid4().hex[:8]}",
             kind=kind,
@@ -282,12 +283,46 @@ class ItemStore:
                         _iso(finished_at),
                         ok,
                         record.failed_sources,
-                        json.dumps([item.model_dump(mode="json") for item in health]),
+                        json.dumps(
+                            [item.model_dump(mode="json", exclude={"history"}) for item in health]
+                        ),
                     ),
                 )
         except sqlite3.Error as error:
             raise ItemStoreError(f"item store round write failed: {error}") from error
         return record
+
+    def with_history(self, health: list[SourceHealth], as_of: datetime) -> list[SourceHealth]:
+        """Fold both collect and publish attempts. Missing sources did not run."""
+        since = as_of - timedelta(days=7)
+        stats = {item.source: SourceHistory() for item in health}
+        try:
+            rows = self.connection.execute(
+                "SELECT finished_at, health FROM rounds WHERE finished_at BETWEEN ? AND ?"
+                " ORDER BY finished_at, rowid",
+                (_iso(as_of - timedelta(days=ROUND_RETENTION_DAYS)), _iso(as_of)),
+            )
+            for stamp, payload in rows:
+                finished = datetime.fromisoformat(stamp)
+                for row in json.loads(payload):
+                    if row["source"] not in stats:
+                        continue
+                    history = stats[row["source"]]
+                    success = row["status"] in SUCCESS_STATUSES
+                    if success:
+                        history.last_success_at = finished
+                        history.consecutive_failures = 0
+                    else:
+                        history.consecutive_failures += 1
+                    if finished >= since:
+                        history.attempts_7d += 1
+                        history.successes_7d += int(success)
+        except (sqlite3.Error, json.JSONDecodeError) as error:
+            raise ItemStoreError(f"source history read failed: {error}") from error
+        for history in stats.values():
+            if history.attempts_7d:
+                history.success_rate_7d = round(history.successes_7d / history.attempts_7d, 4)
+        return [item.model_copy(update={"history": stats[item.source]}) for item in health]
 
     def latest_round(self) -> RoundRecord | None:
         try:
