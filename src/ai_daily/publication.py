@@ -29,13 +29,13 @@ class PublicationLevel(StrEnum):
     """
 
     L0 = "L0"
-    """Full issue: leads, follows, briefs and editor viewpoints."""
+    """Editorial issue with detailed stories. Sections are optional."""
 
     L1 = "L1"
     """Reduced issue: some detailed stories were demoted to briefs."""
 
     L2A = "L2A"
-    """Brief-only issue built from judge decisions, no editorial prose."""
+    """Only screened briefs survived planning or drafting."""
 
     L2B = "L2B"
     """Brief-only issue built from ranking alone, no model output at all."""
@@ -55,7 +55,7 @@ LEVEL_ORDER: dict[PublicationLevel, int] = {
 LEVEL_NOTICE: dict[PublicationLevel, str | None] = {
     PublicationLevel.L0: None,
     PublicationLevel.L1: "本期部分详报因证据不足降为快讯。",
-    PublicationLevel.L2A: "本期为快讯模式：编辑环节未能完成，仅保留经筛选的条目。",
+    PublicationLevel.L2A: "本期为快讯模式，仅收录经筛选的条目。",
     PublicationLevel.L2B: (
         "本期为自动快讯模式：模型环节未能完成，条目由排序直接产生，未经编辑加工。"
     ),

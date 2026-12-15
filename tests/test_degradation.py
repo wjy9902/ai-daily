@@ -11,7 +11,6 @@ from ai_daily.publication import PublicationLevel
 #: from the mapping under test.
 DOCUMENTED_CEILING = [
     (FailureClass.SOURCE_COVERAGE_LOW, PublicationLevel.L0),
-    (FailureClass.CANDIDATES_THIN, PublicationLevel.L2B),
     (FailureClass.CANDIDATES_EXHAUSTED, PublicationLevel.L3),
     (FailureClass.JUDGE_PARTIAL, PublicationLevel.L1),
     (FailureClass.JUDGE_FAILED, PublicationLevel.L2B),
@@ -75,7 +74,6 @@ def test_clamp_never_promotes_a_level_the_caller_already_lowered() -> None:
         ([], False),
         ([FailureClass.SOURCE_COVERAGE_LOW], False),
         ([FailureClass.DRAFT_FAILED, FailureClass.JUDGE_FAILED], False),
-        ([FailureClass.CANDIDATES_THIN], False),
         ([FailureClass.CANDIDATES_EXHAUSTED], True),
         ([FailureClass.RENDER_FAILED], True),
         ([FailureClass.JUDGE_PARTIAL, FailureClass.CANDIDATES_EXHAUSTED], True),

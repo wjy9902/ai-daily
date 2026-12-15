@@ -23,6 +23,7 @@ import httpx
 from lxml import etree, html  # type: ignore[import-untyped]
 from pydantic import HttpUrl
 
+from ai_daily.content import evidence_items
 from ai_daily.models import (
     Event,
     RawItem,
@@ -557,7 +558,7 @@ class Collector:
         for event in events:
             if event.event_id not in event_ids:
                 continue
-            for item in event.items[:3]:
+            for item in evidence_items(event):
                 base = self._enrichment_audit(event, item)
                 if len(item.summary) >= ARTICLE_FETCH_THRESHOLD:
                     audit.append({**base, "status": "existing_full_text"})

@@ -10,7 +10,6 @@ from typing import Any
 from pydantic import HttpUrl
 
 from ai_daily.assembler import assemble_markdown
-from ai_daily.config import load_config
 from ai_daily.models import (
     DraftItem,
     EditorialInsight,
@@ -245,7 +244,7 @@ def main() -> None:
     value = json.loads(args.fixture.read_text(encoding="utf-8"))
     if args.output is not None:
         plan, drafts, events = _objects(value)
-        validate_editorial_plan(plan, events, load_config(Path("config")).pipeline)
+        validate_editorial_plan(plan, events)
         body = assemble_markdown(date.fromisoformat(value["target_date"]), plan, drafts, events)
         args.output.write_text(body, encoding="utf-8")
     if args.site is not None:

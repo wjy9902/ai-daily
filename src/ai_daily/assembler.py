@@ -51,8 +51,10 @@ def assemble_markdown(
             )
         )
     briefs = [item for item in plan.selections if item.tier == EditorialTier.BRIEF]
-    lines.extend(_briefs(briefs, evidence, events_by_id))
-    lines.extend(_viewpoint(plan, evidence))
+    if briefs:
+        lines.extend(_briefs(briefs, evidence, events_by_id))
+    if plan.editor_viewpoint:
+        lines.extend(_viewpoint(plan, evidence))
     lines.extend(
         ["---", "", "本期由自动化编辑流水线整理；事实与数据请以链接中的原始来源为准。", ""]
     )
@@ -64,6 +66,8 @@ def assemble_markdown(
 
 def _header(target_date: date, plan: EditorialPlan) -> list[str]:
     weekday = WEEKDAYS[target_date.weekday()]
+    if not plan.today_highlight:
+        return [f'<p class="digest-kicker">AI 日报 · 周{weekday}</p>', ""]
     return [
         f'<p class="digest-kicker">AI 日报 · 周{weekday}</p>',
         "",
@@ -77,7 +81,7 @@ def _header(target_date: date, plan: EditorialPlan) -> list[str]:
 
 def _contents(selections: list[EditorialSelection]) -> list[str]:
     leads = [item for item in selections if item.tier == EditorialTier.LEAD]
-    lines = ["## 今日必读", ""]
+    lines = ["## 今日必读", ""] if leads else []
     lines.extend(f"- [{_markdown_text(item.headline)}](#story-{item.event_id})" for item in leads)
     lines.append("")
     remaining = [item for item in selections if item.tier != EditorialTier.LEAD]

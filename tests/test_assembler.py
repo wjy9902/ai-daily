@@ -214,3 +214,11 @@ def test_community_submission_time_cannot_be_rendered_as_publication() -> None:
             [_draft(0)],
             [event],
         )
+
+
+def test_absent_optional_sections_have_no_empty_headings() -> None:
+    plan = EditorialPlan(selections=[_selection(0, EditorialTier.FOLLOW)])
+    body = assemble_markdown(date(2026, 8, 12), plan, [_draft(0)], [_event(0)])
+    assert "模型发布 0" in body
+    for label in ("今日亮点", "今日必读", "编辑观点", "## 快讯"):
+        assert label not in body

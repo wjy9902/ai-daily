@@ -597,9 +597,8 @@ async def test_global_editor_compares_all_candidates_and_can_correct_initial_jud
     assert result.today_highlight == "；".join(
         selection.headline for selection in result.selections[:4]
     )
-    assert gateway.output_schema["properties"]["lead"]["minItems"] == 4
-    assert gateway.output_schema["properties"]["follow"]["maxItems"] == 8
-    assert gateway.output_schema["properties"]["brief"]["minItems"] == 8
+    for field in ("lead", "follow", "brief", "editor_viewpoint"):
+        assert not {"minItems", "maxItems"} & gateway.output_schema["properties"][field].keys()
 
 
 async def test_global_editor_normalizes_repository_update_copy() -> None:
@@ -628,7 +627,7 @@ async def test_global_editor_normalizes_repository_update_copy() -> None:
     )
 
     assert result.selections[0].headline == "Qwen开源权重更新"
-    assert result.selections[0].brief == "官方更新Qwen开源权重"
+    assert result.selections[0].brief == "官方更新Qwen开源权重。"
     assert result.editor_viewpoint[0].text == "Qwen更新推动开源生态。"
     assert result.today_highlight.startswith("Qwen开源权重更新；")
 
@@ -709,6 +708,57 @@ async def test_global_editor_drops_viewpoint_that_cites_unselected_news() -> Non
     assert all("event-17-1" not in item.evidence_ids for item in result.editor_viewpoint)
 
 
+def _selected_decisions(events: list[Event]) -> list[JudgeDecision]:
+    return [
+        JudgeDecision(
+            event_id=value.event_id,
+            selected=True,
+            category="模型与平台",
+            relevance=80,
+            confidence=0.8,
+            reason="初筛意见",
+            evidence_ids=[f"{value.event_id}-1"],
+        )
+        for value in events
+    ]
+
+
+@pytest.mark.parametrize("text", ["厂商或将跟进同类定价。", "两个平台数据表明整体市场已转向开源。"])
+async def test_global_editor_drops_ungrounded_viewpoint_when_enough_remain(text: str) -> None:
+    """2026-11-09: one speculative viewpoint cost the 06:30 issue its plan."""
+
+    events = [numbered_event(index) for index in range(17)]
+    plan_value = valid_global_plan()
+    plan_value.editor_viewpoint.append(EditorialInsight(text=text, evidence_ids=["event-2-1"]))
+
+    result = await plan_digest(  # type: ignore[arg-type]
+        PlanningGateway(plan_value),
+        events,
+        _selected_decisions(events),
+        load_config(Path("config")).pipeline,
+    )
+
+    assert [item.text for item in result.editor_viewpoint] == [
+        "产品能力持续收敛。",
+        "开发工具更重视可靠性。",
+    ]
+
+
+async def test_global_editor_keeps_stories_even_when_no_viewpoint_survives() -> None:
+    events = [numbered_event(index) for index in range(17)]
+    plan_value = valid_global_plan()
+    plan_value.editor_viewpoint[0].evidence_ids = ["event-99-1"]
+    plan_value.editor_viewpoint[1].text = "开发工具或将全面转向本地推理。"
+    result = await plan_digest(
+        PlanningGateway(plan_value),  # type: ignore[arg-type]
+        events,
+        _selected_decisions(events),
+        load_config().pipeline,
+    )
+    assert not result.editor_viewpoint
+    assert result.selections == plan_value.selections
+
+
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
@@ -716,11 +766,6 @@ async def test_global_editor_drops_viewpoint_that_cites_unselected_news() -> Non
         ("unknown-event", "unknown event"),
         ("unknown-evidence", "unknown evidence"),
         ("unselected-insight", "unselected evidence"),
-        ("tier-order", "tiers are not ordered"),
-        ("importance-order", "not ordered by importance"),
-        ("lead-quota", "lead count"),
-        ("research-quota", "too many detailed research"),
-        ("category-breadth", "lacks category breadth"),
         ("speculative-headline", "unverified speculation"),
         ("speculative-brief", "unverified speculation"),
         ("sample-extrapolation", "beyond cited samples"),
@@ -732,7 +777,6 @@ async def test_global_editor_drops_viewpoint_that_cites_unselected_news() -> Non
 def test_editorial_plan_gates_fail_closed(mutation: str, message: str) -> None:
     events = [numbered_event(index) for index in range(17)]
     plan_value = valid_global_plan()
-    pipeline = load_config(Path("config")).pipeline
     if mutation == "duplicate":
         plan_value.selections[1] = plan_value.selections[0]
     elif mutation == "unknown-event":
@@ -741,22 +785,6 @@ def test_editorial_plan_gates_fail_closed(mutation: str, message: str) -> None:
         plan_value.selections[0].evidence_ids = ["invented"]
     elif mutation == "unselected-insight":
         plan_value.editor_viewpoint[0].evidence_ids = ["event-99-1"]
-    elif mutation == "tier-order":
-        plan_value.selections[0], plan_value.selections[4] = (
-            plan_value.selections[4],
-            plan_value.selections[0],
-        )
-    elif mutation == "importance-order":
-        plan_value.selections[0].importance = 1
-    elif mutation == "lead-quota":
-        for selection in plan_value.selections[:4]:
-            selection.tier = EditorialTier.FOLLOW
-    elif mutation == "research-quota":
-        for selection in plan_value.selections[:3]:
-            selection.category = "前沿研究"
-    elif mutation == "category-breadth":
-        for selection in plan_value.selections[:9]:
-            selection.category = "模型与平台"
     elif mutation == "speculative-headline":
         plan_value.selections[0].headline = "新模型或随后发布开源权重"
     elif mutation == "speculative-brief":
@@ -776,7 +804,7 @@ def test_editorial_plan_gates_fail_closed(mutation: str, message: str) -> None:
         events[0].items[0].source_time_kind = SourceTimeKind.REPOSITORY_UPDATED
         plan_value.selections[0].brief = "Qwen模型首次以开源权重形式可用。"
     with pytest.raises(ValueError, match=message):
-        validate_editorial_plan(plan_value, events, pipeline)
+        validate_editorial_plan(plan_value, events)
 
 
 def test_editorial_plan_allows_distinct_major_news_from_one_source() -> None:
@@ -785,7 +813,7 @@ def test_editorial_plan_allows_distinct_major_news_from_one_source() -> None:
         event_value.items[0].source = "same-major-source"
         event_value.items[0].source_label = "Same Major Source"
 
-    validate_editorial_plan(valid_global_plan(), events, load_config(Path("config")).pipeline)
+    validate_editorial_plan(valid_global_plan(), events)
 
 
 def test_unselected_viewpoint_evidence_error_lists_allowed_ids() -> None:
@@ -794,7 +822,7 @@ def test_unselected_viewpoint_evidence_error_lists_allowed_ids() -> None:
     plan_value.editor_viewpoint[0].evidence_ids = ["event-99-1"]
 
     with pytest.raises(ValueError) as error:
-        validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+        validate_editorial_plan(plan_value, events)
 
     assert "unselected evidence" in str(error.value)
     assert "event-99-1" in str(error.value)
@@ -818,7 +846,7 @@ def test_viewpoint_cannot_use_uncited_evidence_from_a_selected_event() -> None:
     plan_value.editor_viewpoint[0].evidence_ids = ["event-0-2"]
 
     with pytest.raises(ValueError, match="unselected evidence"):
-        validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+        validate_editorial_plan(plan_value, events)
 
 
 async def test_planning_prompt_uses_configured_detail_caps() -> None:
@@ -855,10 +883,10 @@ async def test_planning_prompt_uses_configured_detail_caps() -> None:
         for value in events
     ]
 
-    with pytest.raises(ValueError, match="too many detailed research"):
-        await plan_digest(gateway, events, decisions, config)  # type: ignore[arg-type]
+    result = await plan_digest(gateway, events, decisions, config)  # type: ignore[arg-type]
+    assert len(result.selections) == 17
 
-    assert "前沿研究最多 1 条" in captured["instructions"]
+    assert "前沿研究建议不超过 1 条" in captured["instructions"]
     assert "同一来源通常不超过 3 条" in captured["instructions"]
     assert "重大新闻，可以例外" in captured["instructions"]
     assert "不要为了来源均衡删除重大新闻" in captured["instructions"]
@@ -1241,7 +1269,7 @@ def test_plan_validation_leaves_corroboration_to_the_enforcer() -> None:
     )
     plan = valid_global_plan()
 
-    validate_editorial_plan(plan, events, load_config(Path("config")).pipeline)
+    validate_editorial_plan(plan, events)
 
     _, demoted = enforce_lead_corroboration(plan, events)
     assert demoted, "the enforcer must still catch what the validator no longer does"
@@ -1272,7 +1300,7 @@ def test_unattributed_rumor_copy_is_dropped_not_rejected() -> None:
     plan_value = _rumor_plan(4, "新模型即将进入灰度测试", "社区里都在讨论这次发布。")
     dropped_id = plan_value.selections[4].event_id
 
-    validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+    validate_editorial_plan(plan_value, events)
     adjusted, dropped = enforce_rumor_attribution(plan_value, events)
 
     assert dropped and dropped_id in dropped[0]
@@ -1351,7 +1379,7 @@ def test_rumor_copy_may_name_its_source_instead_of_a_marker() -> None:
         4, f"{label} 发现新模型进入灰度测试", f"{label} 在后台看到新的模型入口。"
     )
 
-    validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+    validate_editorial_plan(plan_value, events)
 
 
 def test_rumor_copy_naming_an_unrelated_outlet_is_still_unattributed() -> None:
@@ -1369,14 +1397,14 @@ def test_rumor_cannot_lead() -> None:
     plan_value = _rumor_plan(0, "爆料称新模型最快周四发布", "据报道，新模型已进入灰度测试。")
 
     with pytest.raises(ValueError, match="rumors in lead"):
-        validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+        validate_editorial_plan(plan_value, events)
 
 
 def test_rumor_copy_may_carry_attributed_speculation() -> None:
     events = [numbered_event(index) for index in range(17)]
     plan_value = _rumor_plan(4, "据报道新模型或将于本周发布", "知情人士称谈判仍处早期阶段。")
 
-    validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+    validate_editorial_plan(plan_value, events)
 
 
 def test_the_same_speculation_outside_the_rumor_category_still_fails() -> None:
@@ -1389,7 +1417,7 @@ def test_the_same_speculation_outside_the_rumor_category_still_fails() -> None:
     plan_value = plan_value.model_copy(update={"selections": selections})
 
     with pytest.raises(ValueError, match="speculation"):
-        validate_editorial_plan(plan_value, events, load_config(Path("config")).pipeline)
+        validate_editorial_plan(plan_value, events)
 
 
 def test_plan_copy_normalization_leaves_rumor_wording_intact() -> None:

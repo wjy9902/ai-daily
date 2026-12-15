@@ -38,7 +38,7 @@ def test_ollama_cannot_be_production_fallback() -> None:
         ModelsConfig.model_validate(value)
 
 
-def test_pipeline_minimum_selections_must_fit_candidate_limit() -> None:
+def test_editorial_targets_can_exceed_candidate_limit() -> None:
     config = load_config(Path("config"))
     value = config.model_dump(mode="json")
     value["pipeline"]["candidate_limit"] = 20
@@ -51,8 +51,7 @@ def test_pipeline_minimum_selections_must_fit_candidate_limit() -> None:
     value["pipeline"]["brief_min"] = 8
     value["pipeline"]["brief_max"] = 8
 
-    with pytest.raises(ValidationError, match="candidate_limit"):
-        AppConfig.model_validate(value)
+    assert AppConfig.model_validate(value).pipeline.candidate_limit == 20
 
 
 def test_normal_editorial_run_must_fit_model_request_budget() -> None:

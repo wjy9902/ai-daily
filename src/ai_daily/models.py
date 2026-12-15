@@ -202,9 +202,9 @@ class EditorialInsight(StrictModel):
 
 
 class EditorialPlan(StrictModel):
-    today_highlight: str = Field(min_length=1, max_length=300)
-    selections: list[EditorialSelection] = Field(min_length=1, max_length=30)
-    editor_viewpoint: list[EditorialInsight] = Field(min_length=2, max_length=4)
+    today_highlight: str = Field(default="", max_length=300)
+    selections: list[EditorialSelection] = Field(min_length=1)
+    editor_viewpoint: list[EditorialInsight] = Field(default_factory=list)
 
 
 class FactClaim(StrictModel):

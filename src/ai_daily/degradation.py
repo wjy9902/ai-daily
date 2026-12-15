@@ -20,11 +20,8 @@ class FailureClass(StrEnum):
     """Tier A coverage below the configured floor. Recorded, never fatal:
     coverage counts sources that answered, not sources that yielded news."""
 
-    CANDIDATES_THIN = "candidates_thin"
-    """Fewer fresh candidates than a full issue needs, but enough to publish."""
-
     CANDIDATES_EXHAUSTED = "candidates_exhausted"
-    """Too few fresh candidates to publish anything worth reading."""
+    """No usable fresh candidates remain."""
 
     JUDGE_PARTIAL = "judge_partial"
     """Some judge batches failed. Completed batches are still usable."""
@@ -62,16 +59,12 @@ class FailureClass(StrEnum):
 #: ceiling among the failures it hit.
 FAILURE_CEILING: dict[FailureClass, PublicationLevel] = {
     FailureClass.SOURCE_COVERAGE_LOW: PublicationLevel.L0,
-    FailureClass.CANDIDATES_THIN: PublicationLevel.L2B,
     FailureClass.CANDIDATES_EXHAUSTED: PublicationLevel.L3,
     FailureClass.JUDGE_PARTIAL: PublicationLevel.L1,
     FailureClass.JUDGE_FAILED: PublicationLevel.L2B,
     FailureClass.PLAN_FAILED: PublicationLevel.L2A,
     FailureClass.DRAFT_PARTIAL: PublicationLevel.L1,
-    # L1, not L2A: when only drafting fails the editorial plan is intact, so
-    # the issue still has chosen, ranked, headlined stories — it just has no
-    # long-form prose. Calling that "the editor failed" understates what
-    # survived and reads as a worse issue than it is.
+    # Preserve the editor's copy. The composer classifies a zero-detail result as L2A.
     FailureClass.DRAFT_FAILED: PublicationLevel.L1,
     FailureClass.DETAIL_EVIDENCE_THIN: PublicationLevel.L1,
     FailureClass.LEAD_UNCORROBORATED: PublicationLevel.L1,
@@ -82,8 +75,7 @@ FAILURE_CEILING: dict[FailureClass, PublicationLevel] = {
 
 FAILURE_REASON: dict[FailureClass, str] = {
     FailureClass.SOURCE_COVERAGE_LOW: "部分一线来源未响应",
-    FailureClass.CANDIDATES_THIN: "新鲜候选不足以支撑完整刊期",
-    FailureClass.CANDIDATES_EXHAUSTED: "新鲜候选过少，无法出刊",
+    FailureClass.CANDIDATES_EXHAUSTED: "没有可发布的候选",
     FailureClass.JUDGE_PARTIAL: "部分筛选批次失败",
     FailureClass.JUDGE_FAILED: "筛选环节失败",
     FailureClass.PLAN_FAILED: "编辑规划失败",

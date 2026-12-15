@@ -789,8 +789,8 @@ def registrable_domain(url: str) -> str:
 def _ordered_event_items(primary: RawItem, group: list[RawItem]) -> list[RawItem]:
     remaining = [item for item in group if item is not primary]
     subject_terms = title_tokens(primary.title) - HISTORICAL_STOPWORDS
-    # The detail gate reads the first three items. A short vendor RSS summary
-    # can still lead if independent, on-topic reporting already has full text.
+    # Put independent, on-topic reporting near a short vendor announcement
+    # so the editor and drafter see it in the same evidence bundle.
     if (
         primary.source_channel is not SourceChannel.OFFICIAL
         or not _ANNOUNCEMENT_TITLE_RE.search(primary.title)

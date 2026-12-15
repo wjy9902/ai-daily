@@ -115,7 +115,7 @@ ALSO_REPORTED_LIMIT = 8
 def evidence_bundle(
     event: Event, excerpt_chars: int = DRAFT_EVIDENCE_EXCERPT_CHARS
 ) -> EvidenceBundle:
-    chosen = _evidence_items(event)
+    chosen = evidence_items(event)
     evidence = [
         Evidence(
             evidence_id=f"{event.event_id}-{index}",
@@ -132,7 +132,7 @@ def evidence_bundle(
     return EvidenceBundle(event_id=event.event_id, evidence=evidence, also_reported=also_reported)
 
 
-def _evidence_items(event: Event) -> list[RawItem]:
+def evidence_items(event: Event) -> list[RawItem]:
     """The primary, then one item per publisher, then whatever is left, in cluster order."""
 
     chosen: list[RawItem] = []

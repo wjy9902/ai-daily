@@ -265,3 +265,17 @@ def test_status_reports_a_stale_collection(layout: SiteLayout) -> None:
     fresh = cli._collect_staleness(layout)
     assert fresh["collect_stale"] is False
     assert 0.9 < fresh["collect_age_hours"] < 1.2
+
+
+async def test_legacy_l1_without_details_can_be_retried_and_replaced(
+    layout: SiteLayout, calls: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = factories.publication(level=PublicationLevel.L1, details=[])
+    publish_site(layout, empty, factories.SITE)
+    _serving(monkeypatch, [True])
+    assert await cli._daily(_args(layout)) == 0
+    assert calls == {"run": 1, "rebuild": 0}
+    improved = factories.publication(level=PublicationLevel.L1)
+    publish_site(layout, improved, factories.SITE)
+    live = read_publication(layout, improved.target_date)
+    assert live is not None and live.marker == improved.marker

@@ -247,9 +247,9 @@ async def _daily(args: argparse.Namespace) -> int:
        site from the record and check again - this is the recovery for a
        publish transaction killed between committing the record and flipping
        ``current``, at any level, not only L0.
-    3. The record is L1 or L0: nothing to do. L1 is an issue whose editorial
+    3. L1 or L0 with details: nothing to do. L1 is an issue whose editorial
        stages succeeded; rerunning it costs a full round and is refused.
-    4. The record is a brief-only L2: the model stages failed, so run again;
+    4. Retry any brief-only record, including older L1 records;
        the guard admits the result only if it reaches L1 or L0.
     """
 
@@ -283,7 +283,7 @@ async def _daily(args: argparse.Namespace) -> int:
             _emit({"action": "unrecoverable", "level": existing.level.value})
             return 1
 
-    if existing.level in SETTLED_LEVELS:
+    if existing.level in SETTLED_LEVELS and existing.details:
         _emit({"action": "noop", "level": existing.level.value})
         return 0
 

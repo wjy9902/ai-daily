@@ -44,6 +44,7 @@ from ai_daily.pipeline import (
     collection_window,
     filter_fresh_items,
 )
+from ai_daily.planning import EditorialPlanOutput
 from ai_daily.publication import PublicationLevel
 from ai_daily.site_publisher import SiteLayout
 
@@ -151,7 +152,7 @@ class FakeGateway:
         values = json.loads(prompt)
         if output_type is JudgeBatch:
             return _judge_output(values)
-        if output_type.__name__.startswith("EditorialPlanOutput_"):
+        if output_type is EditorialPlanOutput:
             if self.fail_plan:
                 raise RuntimeError("editor failed")
             # The planning prompt carries the candidates alongside the record of
@@ -290,7 +291,7 @@ class UnavailableEditorGateway(FakeGateway):
         validator: Any = None,
         stage: Any = None,
     ) -> Any:
-        if output_type.__name__.startswith("EditorialPlanOutput_"):
+        if output_type is EditorialPlanOutput:
             raise ModelInvocationFailed("editor endpoint is unreachable")
         return await super().generate(role, output_type, instructions, prompt, validator)
 
@@ -520,9 +521,8 @@ async def test_full_dry_run_composes_an_issue_without_publishing_it(tmp_path: Pa
     assert all(item["passed"] for item in evidence["items"])
 
 
-async def test_a_thin_candidate_pool_degrades_instead_of_aborting(tmp_path: Path) -> None:
-    """A short news day shrinks the issue; it no longer erases it."""
-
+@pytest.mark.parametrize("count", [2, 5, 16])
+async def test_a_short_news_day_can_publish_details(tmp_path: Path, count: int) -> None:
     config = load_config(Path("config"))
     config.pipeline.artifacts_dir = str(tmp_path)
     gateway = FakeGateway(config)
@@ -530,26 +530,17 @@ async def test_a_thin_candidate_pool_degrades_instead_of_aborting(tmp_path: Path
         config,
         Secrets(),
         client=_client(),
-        collector=FakeCollector(count=5),  # type: ignore[arg-type]
+        collector=FakeCollector(count=count),  # type: ignore[arg-type]
         gateway=gateway,  # type: ignore[arg-type]
         layout=_site(tmp_path),
     )
 
     outcome = await pipeline.run(_today(), publish=False)
 
-    assert FailureClass.CANDIDATES_THIN in outcome.tracker.failures
-    assert outcome.publication.level is PublicationLevel.L2B
-    assert outcome.publication.details == []
-    assert outcome.publication.briefs
+    assert outcome.publication.level == PublicationLevel.L0
+    assert len(outcome.publication.details) == min(count, 9)
+    assert outcome.publication.story_count == count
     assert outcome.publication.marker_is_valid()
-    # Nothing is invented: every brief is one of the collected candidates.
-    collected = {event.event_id: event for event in outcome.artifact.events}
-    for brief in outcome.publication.briefs:
-        assert brief.event_id in collected
-        assert brief.headline == collected[brief.event_id].title[:100]
-        assert {str(ref.url) for ref in brief.sources} <= {
-            str(item.url) for item in collected[brief.event_id].items
-        }
 
 
 async def test_an_exhausted_candidate_pool_blocks_the_day_before_any_model_call(
@@ -562,7 +553,7 @@ async def test_an_exhausted_candidate_pool_blocks_the_day_before_any_model_call(
         config,
         Secrets(),
         client=_client(),
-        collector=FakeCollector(count=2),  # type: ignore[arg-type]
+        collector=FakeCollector(count=0),  # type: ignore[arg-type]
         gateway=gateway,  # type: ignore[arg-type]
         layout=_site(tmp_path),
     )
@@ -594,7 +585,7 @@ async def test_short_feed_excerpts_demote_detailed_stories_to_briefs(tmp_path: P
     outcome = await pipeline.run(_today(), publish=False)
 
     assert FailureClass.DETAIL_EVIDENCE_THIN in outcome.tracker.failures
-    assert outcome.publication.level is PublicationLevel.L1
+    assert outcome.publication.level is PublicationLevel.L2A
     assert outcome.publication.details == []
     assert outcome.publication.briefs
     assert "详报证据不足" in outcome.publication.degradation_reasons
@@ -722,9 +713,9 @@ def test_detail_evidence_gate_enforces_boundary(size: int, passed: bool) -> None
     assert audit[0]["passed"] is passed
 
 
-def test_detail_evidence_uses_first_three_items_and_exempts_briefs() -> None:
+def test_detail_evidence_uses_drafting_bundle_and_exempts_briefs() -> None:
     qualified_secondary = _audit_event(0, [10, 800])
-    ignored_fourth = _audit_event(1, [10, 10, 10, 800])
+    qualified_fourth = _audit_event(1, [10, 10, 10, 800])
     brief = _audit_event(2, [10])
     selections = [
         EditorialSelection(
@@ -741,7 +732,7 @@ def test_detail_evidence_uses_first_three_items_and_exempts_briefs() -> None:
         for index, (event, tier) in enumerate(
             [
                 (qualified_secondary, EditorialTier.LEAD),
-                (ignored_fourth, EditorialTier.FOLLOW),
+                (qualified_fourth, EditorialTier.FOLLOW),
                 (brief, EditorialTier.BRIEF),
             ]
         )
@@ -755,14 +746,13 @@ def test_detail_evidence_uses_first_three_items_and_exempts_briefs() -> None:
         ],
     )
 
-    audit = _detail_evidence_audit(plan, [qualified_secondary, ignored_fourth, brief])
+    audit = _detail_evidence_audit(plan, [qualified_secondary, qualified_fourth, brief])
 
-    assert [item["passed"] for item in audit] == [True, False]
+    assert [item["passed"] for item in audit] == [True, True]
     assert [item["event_id"] for item in audit] == ["event-0", "event-1"]
 
 
 def test_detail_evidence_repair_swaps_unsupported_detail_with_grounded_brief() -> None:
-    config = load_config(Path("config"))
     events = [_audit_event(index, [607 if index == 4 else 900]) for index in range(17)]
     tiers = [EditorialTier.LEAD] * 4 + [EditorialTier.FOLLOW] * 5
     tiers += [EditorialTier.BRIEF] * 8
@@ -790,7 +780,7 @@ def test_detail_evidence_repair_swaps_unsupported_detail_with_grounded_brief() -
         ],
     )
 
-    repaired = _repair_detail_evidence(plan, events, config.pipeline)
+    repaired = _repair_detail_evidence(plan, events)
 
     tiers_by_id = {item.event_id: item.tier for item in repaired.selections}
     assert tiers_by_id["event-4"] == EditorialTier.BRIEF
@@ -986,7 +976,7 @@ async def test_recovery_keeps_collector_open_and_closes_it_once(tmp_path: Path) 
         async def generate(
             self, role, output_type, instructions, prompt, validator=None, stage=None
         ):
-            if output_type.__name__.startswith("EditorialPlanOutput_"):
+            if output_type is EditorialPlanOutput:
                 raise ModelInvocationFailed("ModelHTTPError:400")
             if output_type.__name__ == "BriefBatch":
                 assert collector.closed == 0

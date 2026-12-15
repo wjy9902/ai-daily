@@ -37,9 +37,6 @@ class AppConfig(BaseModel):
     @model_validator(mode="after")
     def validate_pipeline_budget(self) -> AppConfig:
         pipeline = self.pipeline
-        minimum_items = pipeline.lead_min + pipeline.follow_min + pipeline.brief_min
-        if minimum_items > pipeline.candidate_limit:
-            raise ValueError("minimum editorial selections exceed candidate_limit")
         normal_requests = (
             ceil(pipeline.candidate_limit / JUDGE_BATCH_SIZE)
             + 1

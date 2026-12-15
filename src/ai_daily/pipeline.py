@@ -21,7 +21,7 @@ from ai_daily.composer import (
     build_ranked_publication,
 )
 from ai_daily.config import AppConfig, Secrets
-from ai_daily.content import judge_events
+from ai_daily.content import RUMOR_CATEGORY, evidence_bundle, judge_events, normalize_quote_text
 from ai_daily.degradation import DegradationTracker, FailureClass
 from ai_daily.drafting import draft_selected
 from ai_daily.history import local_historical_index, recent_published_items
@@ -34,11 +34,9 @@ from ai_daily.model_gateway import (
 from ai_daily.models import (
     DraftItem,
     EditorialPlan,
-    EditorialSelection,
     EditorialTier,
     Event,
     JudgeDecision,
-    PipelineConfig,
     Publication,
     RawItem,
     RunArtifact,
@@ -51,6 +49,7 @@ from ai_daily.normalize import (
     cluster_items,
     is_ai_related,
     product_lexicon,
+    registrable_domain,
     remove_historical,
     score_events,
     select_candidate_pool,
@@ -58,7 +57,9 @@ from ai_daily.normalize import (
 from ai_daily.planning import (
     enforce_lead_corroboration,
     enforce_rumor_attribution,
+    lead_is_corroborated,
     plan_digest,
+    rumor_is_attributed,
     validate_editorial_plan,
 )
 from ai_daily.publication import DailyPublication, PublicationLevel
@@ -101,10 +102,6 @@ class RunOutcome:
 
 
 DETAIL_EVIDENCE_MIN_CHARS = 800
-
-#: Below this many fresh candidates there is no issue worth publishing, and the
-#: site holds yesterday's rather than showing a near-empty page.
-MINIMUM_PUBLISHABLE_CANDIDATES = 5
 
 
 def _classify_model_failure(error: Exception, stage: str) -> FailureClass:
@@ -478,15 +475,8 @@ class DailyPipeline:
             self.config.pipeline.max_release_candidates,
         )
         write_artifact(run_dir / "candidates.json", candidates)
-        minimum_items = (
-            self.config.pipeline.lead_min
-            + self.config.pipeline.follow_min
-            + self.config.pipeline.brief_min
-        )
-        if len(candidates) < MINIMUM_PUBLISHABLE_CANDIDATES:
+        if not candidates:
             tracker.record(FailureClass.CANDIDATES_EXHAUSTED)
-        elif len(candidates) < minimum_items:
-            tracker.record(FailureClass.CANDIDATES_THIN)
         return filtered, candidates
 
     async def _generate_content(
@@ -507,94 +497,15 @@ class DailyPipeline:
                 tracker.record(FailureClass.JUDGE_PARTIAL, "; ".join(judge_failures))
             if not decisions:
                 raise ModelStageFailed(FailureClass.JUDGE_FAILED)
-            enrichment_ids = {
-                decision.event_id
-                for decision in decisions
-                if decision.selected or decision.relevance >= 70
-            }
-            self._enrichment_attempted.update(enrichment_ids)
-            enrichment = await self.collector.enrich_event_content(
-                candidates,
-                self.config.sources,
-                enrichment_ids,
-            )
             stage = "plan"
-            editorial_plan = await plan_digest(
-                self.gateway,
-                candidates,
-                decisions,
-                self.config.pipeline,
-                # remove_historical already dropped candidates that repeat a
-                # published story, but it can only delete candidates - it cannot
-                # stop the planner reaching for a different write-up of the same
-                # announcement, which is exactly what happened on 2026-08-31.
-                # The planner is the thing that chooses, so it gets the record.
-                recent_published_items(self.layout.published, target_date),
-            )
-            write_artifact(run_dir / "editorial-plan.json", editorial_plan)
-            editorial_plan, unattributed = enforce_rumor_attribution(editorial_plan, candidates)
-            if unattributed:
-                # Rumor copy that never says where it came from cannot run,
-                # but that costs the story, not the plan the editor built
-                # around it.
-                tracker.record(FailureClass.RUMOR_UNATTRIBUTED, "; ".join(unattributed))
-                write_artifact(run_dir / "editorial-plan-attributed.json", editorial_plan)
-            editorial_plan, uncorroborated = enforce_lead_corroboration(editorial_plan, candidates)
-            if uncorroborated:
-                # An uncorroborated story still cannot lead, but it costs that
-                # story its slot rather than costing the issue its plan.
-                tracker.record(
-                    FailureClass.LEAD_UNCORROBORATED,
-                    "; ".join(uncorroborated),
-                )
-                write_artifact(run_dir / "editorial-plan-corroborated.json", editorial_plan)
-            detail_ids = {
-                selection.event_id
-                for selection in editorial_plan.selections
-                if selection.tier != EditorialTier.BRIEF
-            }
-            missed_detail_ids = detail_ids - enrichment_ids
-            if missed_detail_ids:
-                enrichment.extend(
-                    await self.collector.enrich_event_content(
-                        candidates,
-                        self.config.sources,
-                        missed_detail_ids,
-                    )
-                )
-            write_artifact(run_dir / "article-enrichment.json", {"items": enrichment})
-            write_artifact(run_dir / "candidates-enriched.json", candidates)
-            original_plan = editorial_plan
-            editorial_plan = _repair_detail_evidence(
-                editorial_plan,
-                candidates,
-                self.config.pipeline,
-            )
-            if editorial_plan != original_plan:
-                write_artifact(run_dir / "editorial-plan-adjusted.json", editorial_plan)
-            evidence_audit = _detail_evidence_audit(editorial_plan, candidates)
-            write_artifact(run_dir / "evidence-quality.json", {"items": evidence_audit})
-            failed = {str(item["event_id"]) for item in evidence_audit if not item["passed"]}
-            if failed:
-                # Repair already tried swapping these out. Rather than losing the
-                # whole issue, the stories that still lack evidence drop out of
-                # the detailed set and the issue publishes as L1.
-                tracker.record(FailureClass.DETAIL_EVIDENCE_THIN)
-                editorial_plan = _demote_selections(editorial_plan, failed)
-                write_artifact(run_dir / "editorial-plan-demoted.json", editorial_plan)
+            plan = await self._plan_edition(candidates, decisions, target_date, run_dir)
+            plan = _prepare_details(plan, candidates, tracker, run_dir)
             stage = "draft"
-            drafts, draft_failures = await draft_selected(self.gateway, candidates, editorial_plan)
+            drafts, draft_failures = await draft_selected(self.gateway, candidates, plan)
             if draft_failures:
-                # Those stories lose their long form and run as briefs. The
-                # composer demotes them; this only records why.
                 tracker.record(FailureClass.DRAFT_PARTIAL, "; ".join(draft_failures))
-            if not drafts and draft_failures:
-                # Deliberately not raised. Raising here would abandon the
-                # editorial plan along with the drafts and drop the issue to
-                # judge output, when what actually survived is a full set of
-                # chosen, ranked, headlined stories. The composer turns
-                # undrafted selections into briefs.
-                tracker.record(FailureClass.DRAFT_FAILED, "; ".join(draft_failures))
+                if not drafts:
+                    tracker.record(FailureClass.DRAFT_FAILED, "; ".join(draft_failures))
         except (
             BudgetExceeded,
             ModelInvocationFailed,
@@ -609,7 +520,38 @@ class DailyPipeline:
             ) from error
         finally:
             write_artifact(run_dir / "model-runs.json", self.gateway.runs)
-        return decisions, editorial_plan, drafts
+        return decisions, plan, drafts
+
+    async def _plan_edition(
+        self,
+        candidates: list[Event],
+        decisions: list[JudgeDecision],
+        target_date: date,
+        run_dir: Path,
+    ) -> EditorialPlan:
+        enrich_ids = {d.event_id for d in decisions if d.selected or d.relevance >= 70}
+        self._enrichment_attempted.update(enrich_ids)
+        enrichment = await self.collector.enrich_event_content(
+            candidates, self.config.sources, enrich_ids
+        )
+        plan = await plan_digest(
+            self.gateway,
+            candidates,
+            decisions,
+            self.config.pipeline,
+            recent_published_items(self.layout.published, target_date),
+        )
+        write_artifact(run_dir / "editorial-plan.json", plan)
+        # Include potential replacements that the judge missed as well as details.
+        missed = {s.event_id for s in plan.selections} - enrich_ids
+        if missed:
+            self._enrichment_attempted.update(missed)
+            enrichment.extend(
+                await self.collector.enrich_event_content(candidates, self.config.sources, missed)
+            )
+        write_artifact(run_dir / "article-enrichment.json", {"items": enrichment})
+        write_artifact(run_dir / "candidates-enriched.json", candidates)
+        return plan
 
     def _check_source_health(
         self,
@@ -643,86 +585,106 @@ class DailyPipeline:
             tracker.record(FailureClass.SOURCE_COVERAGE_LOW)
 
 
-def _detail_evidence_audit(
-    plan: EditorialPlan,
-    events: list[Event],
-) -> list[dict[str, object]]:
-    events_by_id = {event.event_id: event for event in events}
-    audit: list[dict[str, object]] = []
-    for selection in plan.selections:
-        if selection.tier == EditorialTier.BRIEF:
-            continue
-        event = events_by_id[selection.event_id]
-        evidence_chars = [len(item.summary or item.title) for item in event.items[:3]]
-        total_chars = sum(evidence_chars)
-        max_chars = max(evidence_chars, default=0)
-        audit.append(
-            {
-                "event_id": selection.event_id,
-                "tier": selection.tier.value,
-                "evidence_chars": evidence_chars,
-                "total_chars": total_chars,
-                "max_chars": max_chars,
-                "passed": max_chars >= DETAIL_EVIDENCE_MIN_CHARS,
-            }
-        )
-    return audit
-
-
-def _repair_detail_evidence(
-    plan: EditorialPlan,
-    events: list[Event],
-    config: PipelineConfig,
+def _prepare_details(
+    plan: EditorialPlan, candidates: list[Event], tracker: DegradationTracker, run_dir: Path
 ) -> EditorialPlan:
-    """Swap unsupported details with grounded briefs while preserving editorial quotas."""
-    repaired = plan
-    while True:
-        failed = [item for item in _detail_evidence_audit(repaired, events) if not item["passed"]]
-        if not failed:
-            return repaired
-        failed_id = str(failed[0]["event_id"])
-        failed_selection = next(item for item in repaired.selections if item.event_id == failed_id)
-        briefs = sorted(
-            (item for item in repaired.selections if item.tier == EditorialTier.BRIEF),
-            key=lambda item: item.importance,
-            reverse=True,
-        )
-        replacement = _valid_detail_replacement(
-            repaired,
-            failed_selection,
-            briefs,
-            events,
-            config,
-        )
-        if replacement is None:
-            return repaired
-        repaired = replacement
+    plan, unattributed = enforce_rumor_attribution(plan, candidates)
+    if unattributed:
+        tracker.record(FailureClass.RUMOR_UNATTRIBUTED, "; ".join(unattributed))
+        write_artifact(run_dir / "editorial-plan-attributed.json", plan)
+    plan, uncorroborated = enforce_lead_corroboration(plan, candidates)
+    if uncorroborated:
+        tracker.record(FailureClass.LEAD_UNCORROBORATED, "; ".join(uncorroborated))
+        write_artifact(run_dir / "editorial-plan-corroborated.json", plan)
+    repaired = _repair_detail_evidence(plan, candidates)
+    if repaired != plan:
+        write_artifact(run_dir / "editorial-plan-adjusted.json", repaired)
+    audit = _detail_evidence_audit(repaired, candidates)
+    write_artifact(run_dir / "evidence-quality.json", {"items": audit})
+    failed = {str(row["event_id"]) for row in audit if not row["passed"]}
+    if failed:
+        tracker.record(FailureClass.DETAIL_EVIDENCE_THIN)
+        repaired = _demote_selections(repaired, failed)
+        write_artifact(run_dir / "editorial-plan-demoted.json", repaired)
+    return repaired
 
 
-def _valid_detail_replacement(
-    plan: EditorialPlan,
-    failed: EditorialSelection,
-    briefs: list[EditorialSelection],
-    events: list[Event],
-    config: PipelineConfig,
-) -> EditorialPlan | None:
-    tier_rank = {EditorialTier.LEAD: 0, EditorialTier.FOLLOW: 1, EditorialTier.BRIEF: 2}
-    for candidate in briefs:
-        swapped: list[EditorialSelection] = []
-        for item in plan.selections:
-            if item.event_id == failed.event_id:
-                swapped.append(item.model_copy(update={"tier": EditorialTier.BRIEF}))
-            elif item.event_id == candidate.event_id:
-                swapped.append(item.model_copy(update={"tier": failed.tier}))
-            else:
-                swapped.append(item)
-        swapped.sort(key=lambda item: (tier_rank[item.tier], -item.importance))
-        proposal = plan.model_copy(update={"selections": swapped})
-        if any(not item["passed"] for item in _detail_evidence_audit(proposal, events)):
+def _evidence_quality(event: Event) -> dict[str, object]:
+    """Use the drafter's bundle. Count each publisher and excerpt at most once."""
+    evidence = evidence_bundle(event).evidence
+    lengths = [len(item.excerpt.strip()) for item in evidence]
+    counted: list[str] = []
+    domains: set[str] = set()
+    usable = 0
+    # Sort and test containment on the same text so padded reposts sort after their source.
+    normalized = [(normalize_quote_text(item.excerpt), item) for item in evidence]
+    for text, item in sorted(normalized, key=lambda pair: len(pair[0]), reverse=True):
+        domain = registrable_domain(str(item.url))
+        if domain in domains or any(text in other for other in counted):
             continue
-        try:
-            validate_editorial_plan(proposal, events, config)
-        except ValueError:
+        counted.append(text)
+        domains.add(domain)
+        usable += len(item.excerpt.strip())
+    return {
+        "event_id": event.event_id,
+        "evidence_chars": lengths,
+        "total_chars": sum(lengths),
+        "max_chars": max(lengths),
+        "usable_chars": usable,
+        "passed": usable >= DETAIL_EVIDENCE_MIN_CHARS,
+    }
+
+
+def _detail_evidence_audit(plan: EditorialPlan, events: list[Event]) -> list[dict[str, object]]:
+    by_id = {event.event_id: event for event in events}
+    return [
+        {**_evidence_quality(by_id[item.event_id]), "tier": item.tier.value}
+        for item in plan.selections
+        if item.tier != EditorialTier.BRIEF
+    ]
+
+
+def _repair_detail_evidence(plan: EditorialPlan, events: list[Event]) -> EditorialPlan:
+    """Fill each weak slot independently. Unfilled slots are demoted by the caller."""
+    by_id = {event.event_id: event for event in events}
+    failed = {row["event_id"] for row in _detail_evidence_audit(plan, events) if not row["passed"]}
+    if not failed:
+        return plan
+    available = sorted(
+        (
+            s
+            for s in plan.selections
+            if s.tier == EditorialTier.BRIEF
+            and _evidence_quality(by_id[s.event_id])["passed"]
+            and (s.category != RUMOR_CATEGORY or rumor_is_attributed(s, by_id[s.event_id]))
+        ),
+        key=lambda s: -s.importance,
+    )
+    qualified = {
+        s.event_id
+        for s in available
+        if s.category != RUMOR_CATEGORY and lead_is_corroborated(by_id[s.event_id])
+    }
+    changes: dict[str, EditorialTier] = {}
+    for slot in plan.selections:
+        if slot.event_id not in failed or not available:
             continue
-        return proposal
-    return None
+        replacement = available[0]
+        if slot.tier == EditorialTier.LEAD:
+            replacement = next((s for s in available if s.event_id in qualified), replacement)
+        changes[slot.event_id] = EditorialTier.BRIEF
+        changes[replacement.event_id] = (
+            slot.tier if replacement.event_id in qualified else EditorialTier.FOLLOW
+        )
+        available.remove(replacement)
+    if not changes:
+        return plan
+    items = [
+        s.model_copy(update={"tier": changes[s.event_id]}) if s.event_id in changes else s
+        for s in plan.selections
+    ]
+    rank = {EditorialTier.LEAD: 0, EditorialTier.FOLLOW: 1, EditorialTier.BRIEF: 2}
+    items.sort(key=lambda s: (rank[s.tier], -s.importance))
+    repaired = plan.model_copy(update={"selections": items})
+    validate_editorial_plan(repaired, events)
+    return repaired

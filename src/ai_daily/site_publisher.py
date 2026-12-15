@@ -309,20 +309,7 @@ def build_archive(layout: SiteLayout, publications: list[DailyPublication]) -> l
 def guard_same_day_overwrite(
     layout: SiteLayout, publication: DailyPublication
 ) -> DailyPublication | None:
-    """Refuse to replace an issue unless the replacement is a higher level.
-
-    The issue is published once a day. A same-day rerun exists for one reason:
-    the first run's model stages failed and left a brief-only L2, and the
-    retry can do better. Two issues of the same level are two editorial
-    choices, and the one already live wins - it is what readers have seen.
-
-    This used to compare same-level issues on lead integrity and story count
-    (the four-window era's "which of today's four L1s should stand"). With one
-    publication a day there is no such choice to make, and the comparison had
-    cost an issue that carried the day's DeepSeek story over one that did not,
-    for having one detail fewer. An operator who wants a different issue live
-    republishes it explicitly with ``publish-artifact --replace``.
-    """
+    """Keep the live issue unless the level improves or missing details are restored."""
 
     try:
         existing = read_publication(layout, publication.target_date)
@@ -330,6 +317,8 @@ def guard_same_day_overwrite(
         # A corrupt record for today is replaceable: anything valid beats it.
         return None
     if existing is None:
+        return None
+    if existing.level == publication.level and not existing.details and publication.details:
         return None
     if is_upgrade(existing.level, publication.level):
         return None

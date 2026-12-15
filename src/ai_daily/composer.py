@@ -1,18 +1,12 @@
-"""Turn pipeline output into the persisted publication record.
-
-Each degraded level has its own builder rather than being a mutated copy of a
-full issue. Demoting a normal plan in place would keep tripping the strict
-quota validation that a full issue is checked against, which is how "publish
-something smaller" turns into "publish nothing".
-"""
+"""Turn pipeline output into the persisted publication record."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from .content import _evidence_items
+from .content import evidence_items
 from .copy_quality import copy_problem
-from .degradation import DegradationTracker
+from .degradation import DegradationTracker, FailureClass
 from .models import (
     DraftItem,
     EditorialPlan,
@@ -22,16 +16,18 @@ from .models import (
     RawItem,
     SourceTimeKind,
 )
+from .planning import lead_highlight
 from .publication import (
     BriefCard,
     Claim,
     DailyPublication,
     PublicationLevel,
     SourceRef,
+    StoryCard,
     Viewpoint,
 )
 
-#: How many first-party links to show under a story.
+#: Only uncited, ranked briefs need a default limit. Show all cited sources.
 MAX_SOURCE_REFS = 3
 
 #: How many items a model-free issue carries.
@@ -43,15 +39,15 @@ class ComposeError(RuntimeError):
 
 
 def _source_refs(event: Event, cited_evidence_ids: set[str] | None = None) -> list[SourceRef]:
-    items = event.items
+    items = event.items[:MAX_SOURCE_REFS]
     if cited_evidence_ids is not None:
         items = [
             item
-            for index, item in enumerate(_evidence_items(event), start=1)
+            for index, item in enumerate(evidence_items(event), start=1)
             if f"{event.event_id}-{index}" in cited_evidence_ids
         ]
     refs: list[SourceRef] = []
-    for item in items[:MAX_SOURCE_REFS]:
+    for item in items:
         refs.append(
             SourceRef(
                 title=item.title,
@@ -92,62 +88,33 @@ def _claims(draft: DraftItem) -> list[Claim]:
     ]
 
 
-def build_full_publication(
-    target_date: date,
-    plan: EditorialPlan,
-    drafts: list[DraftItem],
-    events: list[Event],
-    tracker: DegradationTracker,
-    now: datetime | None = None,
-) -> DailyPublication:
-    """Build an L0 or L1 issue from a complete editorial plan."""
-
-    from .publication import StoryCard  # local import keeps the module graph flat
-
+def _editorial_cards(
+    plan: EditorialPlan, drafts: list[DraftItem], events: list[Event]
+) -> tuple[list[StoryCard], list[BriefCard]]:
     by_id = {event.event_id: event for event in events}
     drafts_by_id = {draft.event_id: draft for draft in drafts}
 
     details: list[StoryCard] = []
     briefs: list[BriefCard] = []
-    demoted = 0
 
     for selection in plan.selections:
         event = by_id.get(selection.event_id)
         if event is None:
             raise ComposeError(f"selection {selection.event_id} is not a candidate")
-        refs = _source_refs(event)
         published_at = _publication_time(event)
-
-        if selection.tier is EditorialTier.BRIEF:
-            briefs.append(
-                BriefCard(
-                    event_id=selection.event_id,
-                    category=selection.category,
-                    headline=selection.headline,
-                    brief=selection.brief,
-                    sources=refs,
-                    published_at=published_at,
-                )
-            )
-            continue
-
         draft = drafts_by_id.get(selection.event_id)
-        if draft is None:
-            # A detailed story with no draft becomes a brief instead of an
-            # error: a shorter issue beats no issue.
-            demoted += 1
+        if selection.tier is EditorialTier.BRIEF or draft is None:
             briefs.append(
                 BriefCard(
                     event_id=selection.event_id,
                     category=selection.category,
                     headline=selection.headline,
                     brief=selection.brief,
-                    sources=refs,
+                    sources=_source_refs(event, set(selection.evidence_ids)),
                     published_at=published_at,
                 )
             )
             continue
-
         details.append(
             StoryCard(
                 event_id=selection.event_id,
@@ -167,11 +134,21 @@ def build_full_publication(
             )
         )
 
-    if demoted:
-        from .degradation import FailureClass
+    return details, briefs
 
+
+def build_full_publication(
+    target_date: date,
+    plan: EditorialPlan,
+    drafts: list[DraftItem],
+    events: list[Event],
+    tracker: DegradationTracker,
+    now: datetime | None = None,
+) -> DailyPublication:
+    """Use only the final drafted stories for the front-page highlight."""
+    details, briefs = _editorial_cards(plan, drafts, events)
+    if len(details) < sum(s.tier != EditorialTier.BRIEF for s in plan.selections):
         tracker.record(FailureClass.DRAFT_PARTIAL)
-
     level = tracker.clamp(PublicationLevel.L0)
     if level in (PublicationLevel.L2A, PublicationLevel.L2B, PublicationLevel.L3):
         # A failure severe enough to forbid detailed stories means the details
@@ -184,13 +161,15 @@ def build_full_publication(
             now=now,
         )
 
+    if not details:
+        return build_brief_only_publication(target_date, briefs, PublicationLevel.L2A, tracker, now)
     viewpoints = [Viewpoint(text=insight.text, sources=[]) for insight in plan.editor_viewpoint]
     return _finalise(
         DailyPublication(
             target_date=target_date,
             level=level,
             generated_at=now or datetime.now(UTC),
-            highlight=plan.today_highlight,
+            highlight=lead_highlight([s.headline for s in details if s.tier == EditorialTier.LEAD]),
             details=details,
             briefs=briefs,
             viewpoints=viewpoints,
@@ -200,10 +179,7 @@ def build_full_publication(
     )
 
 
-def _story_to_brief(story: object) -> BriefCard:
-    from .publication import StoryCard
-
-    assert isinstance(story, StoryCard)
+def _story_to_brief(story: StoryCard) -> BriefCard:
     return BriefCard(
         event_id=story.event_id,
         category=story.category,
@@ -306,7 +282,6 @@ def build_brief_only_publication(
     tracker: DegradationTracker,
     now: datetime | None = None,
 ) -> DailyPublication:
-    from .degradation import FailureClass
     from .publication import LEVEL_NOTICE
 
     if not briefs:
